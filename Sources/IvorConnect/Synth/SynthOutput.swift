@@ -189,7 +189,7 @@ extension SynthOutput {
     /// selection’s bank select, so afterward those channels are set back to
     /// bank 0. Call it only while nothing is playing through the synth.
     ///
-    /// - Parameter selections: The instruments to load.
+    /// - Parameter selections:  The instruments to load.
     ///
     /// - Throws:   ``Error/instrumentPreloadFailed(_:)`` if the synth fails
     ///             to load them.

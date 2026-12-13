@@ -17,6 +17,43 @@ struct CoreMIDISourceInputTests {
 
 extension CoreMIDISourceInputTests {
     @Test
+    func channelMessages_arriveWithTheirTime() async throws {
+        let client = try CoreMIDIClient(name: uniqueMIDIName())
+        let name = uniqueMIDIName()
+        let output = try CoreMIDISourceOutput(client: client, name: name)
+        let source = try await waitForSource(named: name, in: client)
+        let input = try CoreMIDISourceInput(client: client, source: source)
+        let messages = input.channelMessages
+        let time = ContinuousClock.now.advanced(by: .milliseconds(50))
+
+        output.send(message: .noteOn(3, 60, 100), at: time)
+
+        let event = try #require(await nextMessage(from: messages))
+
+        #expect(event.message == .noteOn(3, 60, 100))
+        #expect(event.group == 1)
+        #expect(event.time > time - .milliseconds(5))
+        #expect(event.time < time + .milliseconds(5))
+    }
+
+    @Test
+    func channelMessages_keepTheirInputAlive() async throws {
+        let client = try CoreMIDIClient(name: uniqueMIDIName())
+        let name = uniqueMIDIName()
+        let output = try CoreMIDISourceOutput(client: client, name: name)
+        let source = try await waitForSource(named: name, in: client)
+        var input: CoreMIDISourceInput? = try CoreMIDISourceInput(client: client, source: source)
+        let messages = try #require(input).channelMessages
+
+        input = nil
+
+        output.send(message: .noteOff(1, 60, 0), at: .now)
+
+        #expect(input == nil)
+        #expect(await nextMessage(from: messages)?.message == .noteOff(1, 60, 0))
+    }
+
+    @Test
     func init_sourceNeedNotBeAvailable() throws {
         let client = try CoreMIDIClient(name: uniqueMIDIName())
         let input = try CoreMIDISourceInput(client: client,
@@ -39,6 +76,21 @@ extension CoreMIDISourceInputTests {
         output = nil
 
         #expect(await waitUntil { !input.isConnected })
+    }
+
+    @Test
+    func realTimeMessages_arrive() async throws {
+        let client = try CoreMIDIClient(name: uniqueMIDIName())
+        let name = uniqueMIDIName()
+        let output = try CoreMIDISourceOutput(client: client, name: name)
+        let source = try await waitForSource(named: name, in: client)
+        let input = try CoreMIDISourceInput(client: client, source: source)
+        let messages = input.realTimeMessages
+
+        output.send(message: .tuneRequest, at: .now)
+        output.send(message: .start, at: .now)
+
+        #expect(await nextMessage(from: messages)?.message == .start)
     }
 
     @Test

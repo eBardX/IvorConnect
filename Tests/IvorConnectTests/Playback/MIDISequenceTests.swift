@@ -27,6 +27,17 @@ extension MIDISequenceTests {
     }
 
     @Test
+    func channelSettings_pedalsFollowTheChannelFilter() {
+        let sequence = MIDISequence(events: [sequenceEvent(0, .controlChange(1, .sustain, 127)),
+                                             sequenceEvent(0, .controlChange(2, .sostenuto, 127))])
+
+        #expect(sequence.channelSettings(before: .seconds(1),
+                                         on: [2]) == [.controlChange(2, .sostenuto, 127)])
+        #expect(sequence.channelSettings(before: .seconds(1),
+                                         on: [3]).isEmpty)
+    }
+
+    @Test
     func channelSettings_replaysBankSelects() {
         let sequence = MIDISequence(events: [sequenceEvent(0, .programChange(1, 41)),
                                              sequenceEvent(2, .controlChange(1, .bankSelectMSB, 121)),
@@ -37,6 +48,24 @@ extension MIDISequenceTests {
         #expect(sequence.channelSettings(before: .seconds(3)) == [.controlChange(1, .bankSelectMSB, 121),
                                                                   .controlChange(1, .bankSelectLSB, 1),
                                                                   .programChange(1, 20)])
+    }
+
+    @Test
+    func channelSettings_replaysExpressionAfterPan() {
+        let sequence = MIDISequence(events: [.init(time: .zero, message: .controlChange(1, .expressionControllerMSB, 40)),
+                                             .init(time: .zero, message: .controlChange(1, .expressionControllerLSB, 8)),
+                                             .init(time: .zero, message: .controlChange(1, .panMSB, 64)),
+                                             .init(time: .seconds(1), message: .controlChange(1, .expressionControllerMSB, 90)),
+                                             .init(time: .seconds(2), message: .controlChange(1, .expressionControllerLSB, 3))])
+
+        #expect(sequence.channelSettings(before: .milliseconds(500)) == [.controlChange(1, .panMSB, 64),
+                                                                         .controlChange(1, .expressionControllerMSB, 40),
+                                                                         .controlChange(1, .expressionControllerLSB, 8)])
+        #expect(sequence.channelSettings(before: .milliseconds(1_500)) == [.controlChange(1, .panMSB, 64),
+                                                                           .controlChange(1, .expressionControllerMSB, 90)])
+        #expect(sequence.channelSettings(before: .seconds(3)) == [.controlChange(1, .panMSB, 64),
+                                                                  .controlChange(1, .expressionControllerMSB, 90),
+                                                                  .controlChange(1, .expressionControllerLSB, 3)])
     }
 
     @Test
@@ -69,35 +98,6 @@ extension MIDISequenceTests {
                                                                   .controlChange(1, .sostenuto, 0),
                                                                   .controlChange(1, .softPedal, 0),
                                                                   .controlChange(1, .legato, 127)])
-    }
-
-    @Test
-    func channelSettings_pedalsFollowTheChannelFilter() {
-        let sequence = MIDISequence(events: [sequenceEvent(0, .controlChange(1, .sustain, 127)),
-                                             sequenceEvent(0, .controlChange(2, .sostenuto, 127))])
-
-        #expect(sequence.channelSettings(before: .seconds(1),
-                                         on: [2]) == [.controlChange(2, .sostenuto, 127)])
-        #expect(sequence.channelSettings(before: .seconds(1),
-                                         on: [3]).isEmpty)
-    }
-
-    @Test
-    func channelSettings_replaysExpressionAfterPan() {
-        let sequence = MIDISequence(events: [.init(time: .zero, message: .controlChange(1, .expressionControllerMSB, 40)),
-                                             .init(time: .zero, message: .controlChange(1, .expressionControllerLSB, 8)),
-                                             .init(time: .zero, message: .controlChange(1, .panMSB, 64)),
-                                             .init(time: .seconds(1), message: .controlChange(1, .expressionControllerMSB, 90)),
-                                             .init(time: .seconds(2), message: .controlChange(1, .expressionControllerLSB, 3))])
-
-        #expect(sequence.channelSettings(before: .milliseconds(500)) == [.controlChange(1, .panMSB, 64),
-                                                                         .controlChange(1, .expressionControllerMSB, 40),
-                                                                         .controlChange(1, .expressionControllerLSB, 8)])
-        #expect(sequence.channelSettings(before: .milliseconds(1_500)) == [.controlChange(1, .panMSB, 64),
-                                                                           .controlChange(1, .expressionControllerMSB, 90)])
-        #expect(sequence.channelSettings(before: .seconds(3)) == [.controlChange(1, .panMSB, 64),
-                                                                  .controlChange(1, .expressionControllerMSB, 90),
-                                                                  .controlChange(1, .expressionControllerLSB, 3)])
     }
 
     @Test

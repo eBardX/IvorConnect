@@ -142,13 +142,27 @@ func isCoreMIDIAvailable() -> Bool {
 
 // A discovery whose output answers each request with `replies`, delivered straight to a receiver.
 func makeDiscovery(timeout: Duration = .milliseconds(20),
+                   models: [MIDIDeviceModel]? = nil,
                    replies: @escaping @Sendable (MIDISystemMessage) -> [MIDISystemMessage]) -> MIDIDeviceDiscovery {
     let receiver = CoreMIDISourceInput.Receiver()
     let output = ReplyingOutput(deliver: { receiver.receive(words: sysExWords($0)) },
                                 replies: replies)
 
     return MIDIDeviceDiscovery(output: output,
-                               timeout: timeout) { receiver.makeStream() }
+                               timeout: timeout,
+                               models: models) { receiver.makeStream() }
+}
+
+// An exchange whose output answers each request with `replies`, delivered straight to a receiver.
+func makeExchange(timeout: Duration = .milliseconds(20),
+                  output: ReplyingOutput? = nil,
+                  replies: @escaping @Sendable (MIDISystemMessage) -> [MIDISystemMessage] = { _ in [] }) -> MIDISysExExchange {
+    let receiver = CoreMIDISourceInput.Receiver()
+    let output = output ?? ReplyingOutput(deliver: { receiver.receive(words: sysExWords($0)) },
+                                          replies: replies)
+
+    return MIDISysExExchange(output: output,
+                             timeout: timeout) { receiver.makeStream() }
 }
 
 // A state that plays `Fixtures.twoNotes` to `output`.
@@ -170,9 +184,9 @@ func musicStart(after start: ContinuousClock.Instant,
 }
 
 // The next message from `stream`, or nil if none arrives in time.
-func nextMessage(from stream: AsyncStream<MIDISystemMessage>,
-                 timeout: Duration = .seconds(5)) async -> MIDISystemMessage? {
-    await withTaskGroup(of: MIDISystemMessage?.self) { group in
+func nextMessage<Element: Sendable>(from stream: AsyncStream<Element>,
+                                    timeout: Duration = .seconds(5)) async -> Element? {
+    await withTaskGroup(of: Element?.self) { group in
         group.addTask {
             var iterator = stream.makeAsyncIterator()
 

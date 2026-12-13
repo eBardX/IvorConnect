@@ -66,6 +66,22 @@ extension MIDIDeviceDiscoveryTests {
     }
 
     @Test
+    func identify_matchedModel() async throws {
+        let model = MIDIDeviceModel(manufacturer: .roland,
+                                    name: "Test",
+                                    family: 1,
+                                    member: 2,
+                                    tuningCodec: MIDIUniversalTuningCodec())
+        let discovery = makeDiscovery(models: [model]) { _ in [identityReply(deviceID: 5)] }
+        let device = try #require(await discovery.identify().first)
+
+        #expect(device.model?.name == "Test")
+        #expect(device.tuningCodec is MIDIUniversalTuningCodec)
+        #expect(device.address == .deviceID(5))
+        #expect(device.identity?.family == 1)
+    }
+
+    @Test
     func identify_noReply() async {
         let discovery = makeDiscovery { _ in [] }
 

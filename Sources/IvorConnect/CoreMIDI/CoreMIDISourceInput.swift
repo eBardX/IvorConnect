@@ -5,8 +5,8 @@ public import IvorMIDI
 internal import CoreMIDI
 internal import Synchronization
 
-/// A MIDI input that receives complete system exclusive messages from one
-/// CoreMIDI source: a synth, an interface, or another app.
+/// A MIDI input that receives messages from one CoreMIDI source: a synth, an
+/// interface, or another app.
 ///
 /// While the source is missing, nothing arrives. Every time the MIDI setup
 /// changes, the input looks for the source again (see ``reconnect()``), so that
@@ -21,7 +21,9 @@ internal import Synchronization
 /// }
 /// ```
 ///
-/// Channel and real-time messages are dropped for now.
+/// Complete system exclusive messages, channel messages and real-time messages
+/// each have streams of their own. System common messages, such as Song
+/// Position Pointer, are dropped for now.
 public final class CoreMIDISourceInput {
 
     // MARK: Public Initializers
@@ -29,10 +31,10 @@ public final class CoreMIDISourceInput {
     /// Creates a `CoreMIDISourceInput` instance that receives from the provided
     /// source through the provided client.
     ///
-    /// - Parameter client: The client to receive through.
-    /// - Parameter source: The source, typically one of the client’s
-    ///                     ``CoreMIDIClient/sources``, or one remembered from an
-    ///                     earlier run. It need not be available yet.
+    /// - Parameter client:  The client to receive through.
+    /// - Parameter source:  The source, typically one of the client’s
+    ///                      ``CoreMIDIClient/sources``, or one remembered from an
+    ///                      earlier run. It need not be available yet.
     ///
     /// - Throws:   ``CoreMIDIClient/Error/callFailed(function:status:)`` if
     ///             CoreMIDI refuses.
@@ -76,10 +78,37 @@ extension CoreMIDISourceInput {
 
     // MARK: Public Instance Properties
 
+    /// A new stream of the channel messages from the source, each with the
+    /// moment it arrived.
+    ///
+    /// Each read of this property returns a new stream that starts listening
+    /// at once. Several streams can listen at the same time, and each receives
+    /// every message, in the order the source sent them.
+    ///
+    /// A stream ends when the task reading it is canceled. It keeps every
+    /// message that hasn’t been read yet, so that a recording loses no notes,
+    /// so read it steadily, and drop it when you’re done. It keeps this input
+    /// alive for as long as it exists.
+    public var channelMessages: AsyncStream<Event<MIDIChannelMessage>> {
+        receiver.makeChannelStream(retaining: self)
+    }
+
     /// A Boolean value indicating whether the source was connected when last
     /// looked for.
     public var isConnected: Bool {
         endpoint.withLock { $0 != nil }
+    }
+
+    /// A new stream of the system real-time messages from the source, each
+    /// with the moment it arrived: Timing Clock, Start, Continue, Stop,
+    /// Active Sensing and System Reset.
+    ///
+    /// The stream behaves like ``channelMessages``: it starts listening at
+    /// once, keeps every message that hasn’t been read yet, and keeps this
+    /// input alive for as long as it exists. A source that sends Active Sensing
+    /// sends it about three times a second, so filter what you don’t need.
+    public var realTimeMessages: AsyncStream<Event<MIDISystemMessage>> {
+        receiver.makeRealTimeStream(retaining: self)
     }
 
     /// A new stream of the complete system exclusive messages from the source.

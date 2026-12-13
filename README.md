@@ -30,9 +30,11 @@ Apple’s multitimbral MIDI synth. Every destination is a `MIDIOutput`:
 * `SynthOutput` plays on AUMIDISynth with a General MIDI sound bank, placing
   every message at its exact sample.
 
-A `CoreMIDISourceInput` receives complete system exclusive messages from one
-CoreMIDI source, as an `AsyncStream`, and a `MIDIDeviceDiscovery` uses a pair of
-ports to find out what is connected.
+A `CoreMIDISourceInput` receives complete system exclusive messages, and
+timestamped channel and real-time messages, from one CoreMIDI source, as
+`AsyncStream`s. A `MIDISysExExchange` uses a pair of ports
+to send requests and collect the replies, and a `MIDIDeviceDiscovery` uses one to
+find out what is connected.
 
 A `MIDIRouter` delivers each message to its channel’s outputs, keeping
 timestamps in order across all of them, so that a note-off sent “now” can

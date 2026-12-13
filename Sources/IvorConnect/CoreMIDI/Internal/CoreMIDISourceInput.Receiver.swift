@@ -9,24 +9,32 @@ extension CoreMIDISourceInput {
 
     // MARK: Internal Nested Types
 
-    // Reassembles what a source sends, and hands each complete system exclusive message to every stream listening. It
-    // is separate from the input because CoreMIDI's receive block has to capture it before the input is fully
-    // initialized, and it needs no CoreMIDI connection, so it can be tested without one.
+    // Reassembles what a source sends, and hands each complete system exclusive, channel or real-time message to every
+    // stream listening for its kind. It is separate from the input because CoreMIDI's receive block has to capture it
+    // before the input is fully initialized, and it needs no CoreMIDI connection, so it can be tested without one.
     internal final class Receiver {
 
         // MARK: Internal Initializers
 
         internal init() {
-            self.listeners = Mutex([:])
-            self.nextListenerID = Atomic(0)
+            var timebase = mach_timebase_info_data_t()
+
+            mach_timebase_info(&timebase)
+
+            self.channelListeners = Listeners(bufferingPolicy: .unbounded)
             self.reader = Mutex(MIDI2MessageReader())
+            self.realTimeListeners = Listeners(bufferingPolicy: .unbounded)
+            self.sysExListeners = Listeners(bufferingPolicy: .bufferingNewest(64))
+            self.timebase = timebase
         }
 
         // MARK: Private Instance Properties
 
-        private let listeners: Mutex<[Int: AsyncStream<MIDISystemMessage>.Continuation]>
-        private let nextListenerID: Atomic<Int>
+        private let channelListeners: Listeners<Event<MIDIChannelMessage>>
         private let reader: Mutex<MIDI2MessageReader>
+        private let realTimeListeners: Listeners<Event<MIDISystemMessage>>
+        private let sysExListeners: Listeners<MIDISystemMessage>
+        private let timebase: mach_timebase_info_data_t
     }
 }
 
@@ -34,46 +42,79 @@ extension CoreMIDISourceInput {
 
 extension CoreMIDISourceInput.Receiver {
 
+    // MARK: Internal Type Methods
+
+    // The moment of a CoreMIDI timestamp, measured back (or on) from `now`, which is the same moment as `hostTimeNow`.
+    // A timestamp of 0 means “now”.
+    internal static func time(of timeStamp: MIDITimeStamp,
+                              hostTimeNow: UInt64,
+                              now: ContinuousClock.Instant,
+                              timebase: mach_timebase_info_data_t) -> ContinuousClock.Instant {
+        guard timeStamp != 0
+        else { return now }
+
+        let ticks = timeStamp > hostTimeNow ? timeStamp - hostTimeNow : hostTimeNow - timeStamp
+        let nanoseconds = Double(ticks) * Double(timebase.numer) / Double(max(timebase.denom, 1))
+        let duration = Duration.nanoseconds(Int64(nanoseconds))
+
+        return timeStamp > hostTimeNow ? now + duration : now - duration
+    }
+
     // MARK: Internal Instance Properties
 
     internal var listenerCount: Int {
-        listeners.withLock { $0.count }
+        channelListeners.count + realTimeListeners.count + sysExListeners.count
     }
 
     // MARK: Internal Instance Methods
 
-    // A new stream, listening already. `owner` lives as long as the stream, so that the input can't go away while
-    // something is waiting on it, even if nothing else refers to it.
+    internal func makeChannelStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<CoreMIDISourceInput.Event<MIDIChannelMessage>> {
+        channelListeners.makeStream(retaining: owner)
+    }
+
+    internal func makeRealTimeStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<CoreMIDISourceInput.Event<MIDISystemMessage>> {
+        realTimeListeners.makeStream(retaining: owner)
+    }
+
     internal func makeStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<MIDISystemMessage> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
-            let id = nextListenerID.wrappingAdd(1, ordering: .relaxed).newValue
-
-            listeners.withLock { $0[id] = continuation }
-
-            continuation.onTermination = { [self] _ in
-                withExtendedLifetime(owner) {
-                    _ = listeners.withLock { $0.removeValue(forKey: id) }
-                }
-            }
-        }
+        sysExListeners.makeStream(retaining: owner)
     }
 
     internal func receive(_ list: UnsafePointer<MIDIEventList>) {
+        let hostTimeNow = mach_absolute_time()
+        let now = ContinuousClock.now
+
         for packet in list.unsafeSequence() {
-            receive(words: packet.words())
+            receive(words: packet.words(),
+                    at: Self.time(of: packet.pointee.timeStamp,
+                                  hostTimeNow: hostTimeNow,
+                                  now: now,
+                                  timebase: timebase))
         }
     }
 
-    internal func receive(words: some Sequence<UInt32>) {
+    internal func receive(words: some Sequence<UInt32>,
+                          at time: ContinuousClock.Instant = .now) {
         let messages = reader.withLock { $0.read(words: words) }
 
         for message in messages {
-            guard case let .system(systemMessage, _) = message,
-                  case .systemExclusive = systemMessage
-            else { continue }
+            switch message {
+            case let .midi1ChannelVoice(channelMessage, group):
+                channelListeners.yield(CoreMIDISourceInput.Event(message: channelMessage,
+                                                                 group: Int(group.uintValue),
+                                                                 time: time))
 
-            for listener in listeners.withLock({ Array($0.values) }) {
-                listener.yield(systemMessage)
+            case let .system(systemMessage, group):
+                if case .systemExclusive = systemMessage {
+                    sysExListeners.yield(systemMessage)
+                } else if Self._isRealTime(systemMessage) {
+                    realTimeListeners.yield(CoreMIDISourceInput.Event(message: systemMessage,
+                                                                      group: Int(group.uintValue),
+                                                                      time: time))
+                }
+
+            default:
+                continue
             }
         }
     }
@@ -81,6 +122,23 @@ extension CoreMIDISourceInput.Receiver {
     // Drops anything left over from a message that didn't finish.
     internal func reset() {
         reader.withLock { $0 = MIDI2MessageReader() }
+    }
+
+    // MARK: Private Type Methods
+
+    private static func _isRealTime(_ message: MIDISystemMessage) -> Bool {
+        switch message {
+        case .activeSensing,
+             .continue,
+             .start,
+             .stop,
+             .systemReset,
+             .timingClock:
+            true
+
+        default:
+            false
+        }
     }
 }
 

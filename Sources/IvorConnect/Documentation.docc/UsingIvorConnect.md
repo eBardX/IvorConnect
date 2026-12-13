@@ -15,8 +15,9 @@ it should sound, to wherever the music is heard:
  ``SynthOutput``                   | Apple’s built-in General MIDI synth
  ``CoreMIDISourceOutput``          | A virtual source other apps connect to
  ``CoreMIDIDestinationOutput``     | One CoreMIDI destination
- ``CoreMIDISourceInput``           | Complete system exclusive messages from one source
+ ``CoreMIDISourceInput``           | System exclusive, channel and real-time messages from one source
  ``MIDIDeviceDiscovery``           | Finds out what is connected to a pair of ports
+ ``MIDISysExExchange``             | Sends requests to a pair of ports and collects the replies
  ``CoreMIDIClient``                | The connection to CoreMIDI
  ``MIDIRouter``                    | Sends each channel to its outputs, in time order
  ``MIDIScheduler``                 | Runs MIDI on a dedicated high-priority thread
@@ -110,10 +111,11 @@ and is `Codable` too; an app keeps it per device, since it names hardware.
 
 ## Input
 
-A ``CoreMIDISourceInput`` receives complete system exclusive messages from one
-``CoreMIDISource``, reassembling any message that arrives in pieces. Channel and
-real-time messages are dropped for now. While the source is missing, nothing
-arrives, and on every setup change the input looks for it again.
+A ``CoreMIDISourceInput`` receives messages from one ``CoreMIDISource``: complete
+system exclusive messages, reassembling any that arrive in pieces, channel
+messages, and real-time messages, each kind in streams of its own. System common
+messages are dropped for now. While the source is missing, nothing arrives, and
+on every setup change the input looks for it again.
 
 Each read of ``CoreMIDISourceInput/sysExMessages`` returns a new `AsyncStream`
 that starts listening at once. Several streams can listen at the same time, and
@@ -137,6 +139,36 @@ for await reply in replies {
 
 A stream doesn’t end by itself, even if a device never replies, so wait with a
 timeout of your own. A stream ends when the task reading it is canceled.
+
+Channel and real-time messages come as ``CoreMIDISourceInput/Event`` values,
+each with the group it came in and the moment it arrived, taken from CoreMIDI’s
+timestamp, so a recording can place notes to the millisecond:
+
+```swift
+for await event in input.channelMessages {
+    record(event.message, at: event.time)
+}
+```
+
+These streams keep every message that hasn’t been read yet, so that a recording
+loses nothing; read them steadily, and cancel the task reading one when you’re
+done. ``CoreMIDISourceInput/realTimeMessages`` includes Active Sensing, which some
+devices send about three times a second.
+
+A ``MIDISysExExchange`` does all of this for you: it listens, sends the requests,
+and collects the replies it accepts until a limit or its timeout:
+
+```swift
+let exchange = MIDISysExExchange(output: output,
+                                 input: input)
+let tunings = await exchange.replies(to: [request],
+                                     limit: 1) { codec.tuning(from: $0) }
+```
+
+Its closure decodes each message, and returns `nil` for one that isn’t a reply,
+so a message from another device on the same input isn’t taken for the answer.
+A reply that comes after the timeout isn’t heard, but the next exchange could take
+it for its own, so use a timeout longer than a reply takes to arrive.
 
 ## Devices
 
@@ -254,14 +286,15 @@ player.start(from: .zero)
 ```
 
 ``MIDISequencePlayer/start(from:)`` can start partway through: it first sets
-each channel to the bank, program, pan, and expression it would have reached
-there, which the sequence works out with ``MIDISequence/channelSettings(before:on:)``. When
+each channel to the bank, program, pan, expression and pedal levels it would
+have reached there, which the sequence works out with
+``MIDISequence/channelSettings(before:on:)``, and to its volume. When
 a destination comes back mid-performance,
 ``MIDISequencePlayer/resendChannelSettings(on:)`` sends its channels those
 settings again. The player doesn’t stop by itself after the last event: watch
 ``MIDISequencePlayer/position(at:)`` against the sequence’s
 ``MIDISequence/duration``, and call ``MIDISequencePlayer/stop()``, which tells
-every channel to let go of its notes.
+every channel to lift its pedals and let go of its notes.
 
 ``MIDISequence/synthSelections(on:)`` lists every patch the sequence selects
 on the given channels, ready to pass to ``SynthOutput/preload(_:)``.

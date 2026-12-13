@@ -103,8 +103,8 @@ extension MIDISequencePlayer {
     /// are muted: a track’s other messages are sent all the same, and events
     /// on no track always play.
     ///
-    /// - Parameter tracks: The tracks to mute (see
-    ///                     ``MIDISequence/Event/track``).
+    /// - Parameter tracks:  The tracks to mute (see
+    ///                      ``MIDISequence/Event/track``).
     public func setMutedTracks(_ tracks: Set<Int>) {
         scheduler.withState {
             $0.setMutedTracks(tracks,

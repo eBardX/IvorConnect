@@ -63,6 +63,7 @@ sequence playback, and platform notes.
 ### Devices
 
 - ``MIDIDeviceDiscovery``
+- ``MIDISysExExchange``
 
 ### Routing
 

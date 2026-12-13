@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/eBardX/IvorMIDI.git",
       "state" : {
-        "revision" : "cabb680c45d73ecdfc9d6c14f1342a7aa4f130a0",
+        "revision" : "beeeea4180d488f0e0574fbe4549d86c4589af4f",
         "version" : "0.6.0"
       }
     },

@@ -31,20 +31,22 @@ public struct MIDIDeviceDiscovery {
 
     // MARK: Internal Initializers
 
-    // Lets tests supply replies without CoreMIDI. `makeMessages` must start listening before it returns.
+    // Lets tests supply replies without CoreMIDI, and models to match instead of IvorMIDI's catalog, which has none
+    // with an identity yet. `makeMessages` must start listening before it returns.
     internal init(output: any MIDIOutput,
                   timeout: Duration,
+                  models: [MIDIDeviceModel]? = nil,
                   makeMessages: @escaping @Sendable () -> AsyncStream<MIDISystemMessage>) {
-        self.makeMessages = makeMessages
-        self.output = output
-        self.timeout = timeout
+        self.exchange = MIDISysExExchange(output: output,
+                                          timeout: timeout,
+                                          makeMessages: makeMessages)
+        self.models = models
     }
 
     // MARK: Private Instance Properties
 
-    private let makeMessages: @Sendable () -> AsyncStream<MIDISystemMessage>
-    private let output: any MIDIOutput
-    private let timeout: Duration
+    private let exchange: MIDISysExExchange
+    private let models: [MIDIDeviceModel]?
 }
 
 // MARK: -
@@ -67,7 +69,7 @@ extension MIDIDeviceDiscovery {
         guard let request = MIDIIdentityMessage(content: .request).systemMessage
         else { return [] }
 
-        let replies = await _replies(to: [request]) { message in
+        let replies = await exchange.replies(to: [request]) { message in
             MIDIIdentityMessage(message)
         }
         var seen: Set<MIDIIdentityMessage> = []
@@ -79,7 +81,7 @@ extension MIDIDeviceDiscovery {
 
             let address = MIDIDeviceAddress.deviceID(reply.deviceID)
 
-            guard let model = MIDIDeviceModel(matching: identity)
+            guard let model = models.map({ MIDIDeviceModel(matching: identity, in: $0) }) ?? MIDIDeviceModel(matching: identity)
             else { return MIDIDevice(tuningCodec: nil,
                                      address: address,
                                      identity: identity) }
@@ -103,8 +105,8 @@ extension MIDIDeviceDiscovery {
     /// a dump takes to arrive, or a late reply could be credited to the next
     /// address.
     ///
-    /// - Parameter codecs: The codecs to try, in order. Nothing is sent to a
-    ///                     device unless the caller asks for it here.
+    /// - Parameter codecs:  The codecs to try, in order. Nothing is sent to a
+    ///                      device unless the caller asks for it here.
     ///
     /// - Returns:  The first device found, or `nil` if there is none.
     public func search(codecs: [any MIDITuningCodec]) async -> MIDIDevice? {
@@ -117,8 +119,8 @@ extension MIDIDeviceDiscovery {
                                                                 address: address)
                 else { continue }
 
-                let tunings = await _replies(to: requests,
-                                             limit: 1) { codec.tuning(from: $0) }
+                let tunings = await exchange.replies(to: requests,
+                                                     limit: 1) { codec.tuning(from: $0) }
 
                 if !tunings.isEmpty {
                     return MIDIDevice(tuningCodec: codec,
@@ -128,58 +130,6 @@ extension MIDIDeviceDiscovery {
         }
 
         return nil
-    }
-
-    // MARK: Private Instance Methods
-
-    // Listens first, so that a fast reply can't be missed, then sends `requests`, and returns what `decode` accepts,
-    // once there are `limit` of them or the timeout passes. Cancelling the reader ends its stream, which leaves it with
-    // the replies so far.
-    private func _replies<Reply: Sendable>(to requests: [MIDISystemMessage],
-                                           limit: Int? = nil,
-                                           decode: @escaping @Sendable (MIDISystemMessage) -> Reply?) async -> [Reply] {
-        let messages = makeMessages()
-
-        for request in requests {
-            output.send(message: request,
-                        at: .now)
-        }
-
-        return await withTaskGroup(of: [Reply]?.self) { group in
-            group.addTask {
-                var replies: [Reply] = []
-
-                for await message in messages {
-                    if let reply = decode(message) {
-                        replies.append(reply)
-                    }
-
-                    if replies.count == limit {
-                        break
-                    }
-                }
-
-                return replies
-            }
-
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-
-                return nil
-            }
-
-            var replies: [Reply] = []
-
-            while let result = await group.next() {
-                group.cancelAll()
-
-                if let result {
-                    replies = result
-                }
-            }
-
-            return replies
-        }
     }
 }
 
