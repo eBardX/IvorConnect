@@ -9,8 +9,8 @@ extension CoreMIDISourceInput {
 
     // MARK: Internal Nested Types
 
-    // Reassembles what a source sends, and hands each complete system exclusive, channel or real-time message to every
-    // stream listening for its kind. It is separate from the input because CoreMIDI's receive block has to capture it
+    // Reassembles what a source sends, and hands each complete system exclusive, channel, real-time or sync message to
+    // every stream listening for its kind. It is separate from the input because CoreMIDI's receive block has to capture it
     // before the input is fully initialized, and it needs no CoreMIDI connection, so it can be tested without one.
     internal final class Receiver {
 
@@ -24,6 +24,7 @@ extension CoreMIDISourceInput {
             self.channelListeners = Listeners(bufferingPolicy: .unbounded)
             self.reader = Mutex(MIDI2MessageReader())
             self.realTimeListeners = Listeners(bufferingPolicy: .unbounded)
+            self.syncListeners = Listeners(bufferingPolicy: .unbounded)
             self.sysExListeners = Listeners(bufferingPolicy: .bufferingNewest(64))
             self.timebase = timebase
         }
@@ -33,6 +34,7 @@ extension CoreMIDISourceInput {
         private let channelListeners: Listeners<Event<MIDIChannelMessage>>
         private let reader: Mutex<MIDI2MessageReader>
         private let realTimeListeners: Listeners<Event<MIDISystemMessage>>
+        private let syncListeners: Listeners<Event<MIDISystemMessage>>
         private let sysExListeners: Listeners<MIDISystemMessage>
         private let timebase: mach_timebase_info_data_t
     }
@@ -63,7 +65,7 @@ extension CoreMIDISourceInput.Receiver {
     // MARK: Internal Instance Properties
 
     internal var listenerCount: Int {
-        channelListeners.count + realTimeListeners.count + sysExListeners.count
+        channelListeners.count + realTimeListeners.count + syncListeners.count + sysExListeners.count
     }
 
     // MARK: Internal Instance Methods
@@ -76,7 +78,11 @@ extension CoreMIDISourceInput.Receiver {
         realTimeListeners.makeStream(retaining: owner)
     }
 
-    internal func makeStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<MIDISystemMessage> {
+    internal func makeSyncStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<CoreMIDISourceInput.Event<MIDISystemMessage>> {
+        syncListeners.makeStream(retaining: owner)
+    }
+
+    internal func makeSysExStream(retaining owner: (any Sendable)? = nil) -> AsyncStream<MIDISystemMessage> {
         sysExListeners.makeStream(retaining: owner)
     }
 
@@ -105,13 +111,9 @@ extension CoreMIDISourceInput.Receiver {
                                                                  time: time))
 
             case let .system(systemMessage, group):
-                if case .systemExclusive = systemMessage {
-                    sysExListeners.yield(systemMessage)
-                } else if Self._isRealTime(systemMessage) {
-                    realTimeListeners.yield(CoreMIDISourceInput.Event(message: systemMessage,
-                                                                      group: Int(group.uintValue),
-                                                                      time: time))
-                }
+                _yield(systemMessage,
+                       group: Int(group.uintValue),
+                       at: time)
 
             default:
                 continue
@@ -138,6 +140,44 @@ extension CoreMIDISourceInput.Receiver {
 
         default:
             false
+        }
+    }
+
+    private static func _isSync(_ message: MIDISystemMessage) -> Bool {
+        switch message {
+        case .continue,
+             .songPosition,
+             .start,
+             .stop,
+             .timingClock:
+            true
+
+        default:
+            false
+        }
+    }
+
+    // MARK: Private Instance Methods
+
+    private func _yield(_ message: MIDISystemMessage,
+                        group: Int,
+                        at time: ContinuousClock.Instant) {
+        if case .systemExclusive = message {
+            sysExListeners.yield(message)
+
+            return
+        }
+
+        let event = CoreMIDISourceInput.Event(message: message,
+                                              group: group,
+                                              time: time)
+
+        if Self._isRealTime(message) {
+            realTimeListeners.yield(event)
+        }
+
+        if Self._isSync(message) {
+            syncListeners.yield(event)
         }
     }
 }

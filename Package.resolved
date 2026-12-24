@@ -1,13 +1,13 @@
 {
-  "originHash" : "4707f3e76f04c446ea37936ba06e8c466b41de4450cac993ebb1d36093a20646",
+  "originHash" : "98d2a7d4620ebb297db91b0c8e6233feedac0337a565c7a90f316cdcdb6e93e8",
   "pins" : [
     {
       "identity" : "ivormidi",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/eBardX/IvorMIDI.git",
       "state" : {
-        "revision" : "beeeea4180d488f0e0574fbe4549d86c4589af4f",
-        "version" : "0.6.0"
+        "revision" : "340ec18fe8b20995cc06365cc4fde700efa619d3",
+        "version" : "0.7.0"
       }
     },
     {

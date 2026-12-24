@@ -16,6 +16,9 @@ public import IvorMIDI
 /// Whether playing or not, ``setMutedTracks(_:)`` silences the notes of
 /// chosen tracks and ``setVolumes(_:)`` sets the volumes of chosen channels,
 /// both at once, so that a mix can follow the listener as the sequence plays.
+///
+/// To play along with something else, ``start(from:at:)`` starts at a given
+/// instant, and ``setRate(_:at:)`` changes the speed without a jump.
 public final class MIDISequencePlayer {
 
     // MARK: Public Initializers
@@ -112,6 +115,30 @@ extension MIDISequencePlayer {
         }
     }
 
+    /// Sets how fast the music plays, carrying on from the position it has
+    /// reached.
+    ///
+    /// The rate is kept when the player stops. Whatever has been sent already,
+    /// up to ``scheduleAhead`` early, keeps its time. An event brought closer by
+    /// a large increase in rate can go out late, by a few tens of milliseconds
+    /// at most.
+    ///
+    /// - Parameter rate:   How many times as fast as written to play. A player
+    ///                     starts out at 1.
+    /// - Parameter now:    The instant to change at, normally `.now`.
+    ///
+    /// - Precondition: `rate` is finite and greater than 0.
+    public func setRate(_ rate: Double,
+                        at now: ContinuousClock.Instant) {
+        precondition(rate > 0 && rate.isFinite,
+                     "The rate must be greater than 0")
+
+        scheduler.withState {
+            $0.setRate(rate,
+                       at: now)
+        }
+    }
+
     /// Sets the volume (CC 7) of the provided channels, leaving any others
     /// as they are.
     ///
@@ -138,12 +165,36 @@ extension MIDISequencePlayer {
     ///
     /// - Parameter position:   The time from the start of the sequence.
     public func start(from position: Duration) {
+        start(from: position,
+              at: .now)
+    }
+
+    /// Starts playing from the provided position at the provided instant, such
+    /// as the end of a count-in. Does nothing if already playing.
+    ///
+    /// The settings each channel needs, and any system exclusive events before
+    /// the position, are sent right away. The music starts later than asked if
+    /// they need longer to arrive, or if the instant is less than
+    /// ``scheduleAhead`` from now. Until it starts, ``position(at:)`` stays at
+    /// the provided position.
+    ///
+    /// - Parameter position:   The time from the start of the sequence.
+    /// - Parameter time:       When to start the music.
+    ///
+    /// - Returns:  When the music starts, or `nil` if already playing.
+    @discardableResult
+    public func start(from position: Duration,
+                      at time: ContinuousClock.Instant) -> ContinuousClock.Instant? {
         let startTime = ContinuousClock.now.advanced(by: scheduler.scheduleAhead)
+        var musicTime: ContinuousClock.Instant?
 
         scheduler.start {
-            $0.start(from: position,
-                     at: startTime)
+            musicTime = $0.start(from: position,
+                                 at: startTime,
+                                 musicTime: time)
         }
+
+        return musicTime
     }
 
     /// Stops playing, and returns once the player’s thread has finished and

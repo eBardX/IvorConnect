@@ -133,6 +133,12 @@ func identityReply(deviceID: MIDIData1Value) -> MIDISystemMessage {
                                deviceID: deviceID).systemMessage ?? .eox
 }
 
+// The moment `seconds` after `start`, to the millisecond.
+func instant(_ seconds: Double,
+             after start: ContinuousClock.Instant) -> ContinuousClock.Instant {
+    start.advanced(by: .milliseconds(Int(seconds * 1_000)))
+}
+
 // Whether this process can reach the MIDI server. Now and then a process can't: CoreMIDI logs “null connection”, and
 // every client it tries to create fails, however long it keeps trying. This has only been seen in test processes started
 // right after another one.
@@ -150,7 +156,7 @@ func makeDiscovery(timeout: Duration = .milliseconds(20),
 
     return MIDIDeviceDiscovery(output: output,
                                timeout: timeout,
-                               models: models) { receiver.makeStream() }
+                               models: models) { receiver.makeSysExStream() }
 }
 
 // An exchange whose output answers each request with `replies`, delivered straight to a receiver.
@@ -162,12 +168,13 @@ func makeExchange(timeout: Duration = .milliseconds(20),
                                           replies: replies)
 
     return MIDISysExExchange(output: output,
-                             timeout: timeout) { receiver.makeStream() }
+                             timeout: timeout) { receiver.makeSysExStream() }
 }
 
-// A state that plays `Fixtures.twoNotes` to `output`.
-func makeState(output: RecordingOutput) -> MIDISequencePlayer.State {
-    MIDISequencePlayer.State(sequence: Fixtures.twoNotes,
+// A state that plays `sequence` to `output`.
+func makeState(_ sequence: MIDISequence = Fixtures.twoNotes,
+               output: RecordingOutput) -> MIDISequencePlayer.State {
+    MIDISequencePlayer.State(sequence: sequence,
                              router: MIDIRouter(outputs: [output]))
 }
 

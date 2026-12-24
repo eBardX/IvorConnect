@@ -106,7 +106,7 @@ extension MIDIDeviceDiscoveryTests {
         let output = ReplyingOutput(deliver: { _ in }, replies: { _ in [] })
         let receiver = CoreMIDISourceInput.Receiver()
         let discovery = MIDIDeviceDiscovery(output: output,
-                                            timeout: .milliseconds(10)) { receiver.makeStream() }
+                                            timeout: .milliseconds(10)) { receiver.makeSysExStream() }
 
         _ = await discovery.identify()
 
@@ -180,7 +180,7 @@ extension MIDIDeviceDiscoveryTests {
         let output = ReplyingOutput(deliver: { _ in }, replies: { _ in [] })
         let receiver = CoreMIDISourceInput.Receiver()
         let discovery = MIDIDeviceDiscovery(output: output,
-                                            timeout: .milliseconds(10)) { receiver.makeStream() }
+                                            timeout: .milliseconds(10)) { receiver.makeSysExStream() }
 
         #expect(await discovery.search(codecs: []) == nil)
         #expect(output.sentRequests.isEmpty)
@@ -202,7 +202,7 @@ extension MIDIDeviceDiscoveryTests {
         let output = ReplyingOutput(deliver: { receiver.receive(words: sysExWords($0)) },
                                     replies: { answering.contains($0) ? [dump] : [] })
         let discovery = MIDIDeviceDiscovery(output: output,
-                                            timeout: .milliseconds(20)) { receiver.makeStream() }
+                                            timeout: .milliseconds(20)) { receiver.makeSysExStream() }
 
         _ = await discovery.search(codecs: [codec])
 

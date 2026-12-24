@@ -137,6 +137,23 @@ extension CoreMIDISourceInputTests {
         #expect(output.name == name)
     }
 
+    @Test
+    func syncMessages_arriveInOrder() async throws {
+        let client = try CoreMIDIClient(name: uniqueMIDIName())
+        let name = uniqueMIDIName()
+        let output = try CoreMIDISourceOutput(client: client, name: name)
+        let source = try await waitForSource(named: name, in: client)
+        let input = try CoreMIDISourceInput(client: client, source: source)
+        let messages = input.syncMessages
+
+        output.send(message: .tuneRequest, at: .now)
+        output.send(message: .songPosition(16), at: .now)
+        output.send(message: .continue, at: .now)
+
+        #expect(await nextMessage(from: messages)?.message == .songPosition(16))
+        #expect(await nextMessage(from: messages)?.message == .continue)
+    }
+
     @Test(arguments: [6, 273, 2_000])
     func sysExMessages_arriveComplete(byteCount: Int) async throws {
         let client = try CoreMIDIClient(name: uniqueMIDIName())

@@ -1,5 +1,8 @@
 // © 2026 John Gary Pusey (see LICENSE.md)
 
+// One suite covers one source file, however long that makes it.
+// swiftlint:disable file_length
+
 @testable import IvorConnect
 import IvorMIDI
 import Testing
@@ -51,6 +54,25 @@ extension MIDISequencePlayerStateTests {
 
         #expect(state.position(at: start.advanced(by: .nanoseconds(1_999))) == .microseconds(1))
         #expect(state.position(at: start.advanced(by: .seconds(-1))) == .zero)
+    }
+
+    @Test
+    func resendChannelSettings_atAnotherRate_usesThePositionReached() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        let sequence = MIDISequence(events: [sequenceEvent(0, .programChange(1, 1)),
+                                             sequenceEvent(3, .programChange(1, 2))])
+        var state = makeState(sequence, output: output)
+
+        state.setRate(2, at: start)
+        state.start(from: .zero, at: start)
+        state.resendChannelSettings(on: [1], at: instant(1, after: start))
+
+        #expect(output.sent.last?.message == .programChange(1, 1))
+
+        state.resendChannelSettings(on: [1], at: instant(2, after: start))
+
+        #expect(output.sent.last?.message == .programChange(1, 2))
     }
 
     @Test
@@ -141,6 +163,22 @@ extension MIDISequencePlayerStateTests {
     }
 
     @Test
+    func sendDueEvents_mutedTrack_sendsItsOtherMessages() {
+        let output = RecordingOutput()
+        let sequence = MIDISequence(events: [MIDISequence.Event(time: .zero, message: .controlChange(1, .sustain, 127), track: 1),
+                                             MIDISequence.Event(time: .zero, message: .noteOn(1, 60, 100), track: 1)])
+        var state = makeState(sequence, output: output)
+        let start = ContinuousClock.now
+
+        state.setMutedTracks([1], at: start)
+        state.start(from: .zero, at: start)
+
+        _ = state.sendDueEvents(now: start, scheduleAhead: .zero)
+
+        #expect(output.sent.map(\.message) == [.controlChange(1, .sustain, 127)])
+    }
+
+    @Test
     func sendDueEvents_mutingLeavesSystemEventsAlone() {
         let output = RecordingOutput()
         let events = [MIDISequence.Event(time: .zero, message: .noteOn(1, 60, 100), track: 0)]
@@ -156,6 +194,23 @@ extension MIDISequencePlayerStateTests {
 
         #expect(output.sent.isEmpty)
         #expect(output.sentSystem.map(\.message) == [Dumps.first])
+    }
+
+    @Test
+    func sendDueEvents_noteStartedTwiceOnATrack_isLetGoOfTwice() {
+        let output = RecordingOutput()
+        let sequence = MIDISequence(events: [MIDISequence.Event(time: .zero, message: .noteOn(1, 60, 100), track: 0),
+                                             MIDISequence.Event(time: .seconds(1), message: .noteOn(1, 60, 90), track: 0),
+                                             MIDISequence.Event(time: .seconds(2), message: .noteOff(1, 60, 0), track: 0),
+                                             MIDISequence.Event(time: .seconds(3), message: .noteOff(1, 60, 0), track: 0)])
+        var state = makeState(sequence, output: output)
+        let start = ContinuousClock.now
+
+        state.start(from: .zero, at: start)
+
+        _ = state.sendDueEvents(now: instant(10, after: start), scheduleAhead: .zero)
+
+        #expect(output.sent.map(\.message) == sequence.events.map(\.message))
     }
 
     @Test
@@ -337,6 +392,109 @@ extension MIDISequencePlayerStateTests {
         #expect(!output.sent.contains { $0.message == .noteOff(1, 62, 0) })
     }
 
+    @Test(arguments: [0.5, 1, 2])
+    func setRate_beforeStarting_scalesTheTimeOfEveryEvent(rate: Double) {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        var state = makeState(Fixtures.twoNotes, output: output)
+
+        state.setRate(rate, at: start)
+        state.start(from: .zero, at: start)
+
+        _ = state.sendDueEvents(now: instant(10, after: start), scheduleAhead: .zero)
+
+        #expect(output.sent.map(\.time) == [0, 0, 1, 2, 3].map { instant($0 / rate, after: start) })
+        #expect(state.position(at: instant(1, after: start)) == .seconds(rate))
+    }
+
+    @Test
+    func setRate_isKeptAfterStopping() {
+        var state = makeState(output: RecordingOutput())
+        let start = ContinuousClock.now
+
+        state.setRate(2, at: start)
+        state.start(from: .zero, at: start)
+        state.stop(at: instant(1, after: start))
+
+        #expect(state.position(at: instant(5, after: start)) == .seconds(2))
+
+        state.start(from: .zero, at: instant(5, after: start))
+
+        #expect(state.position(at: instant(6, after: start)) == .seconds(2))
+    }
+
+    @Test
+    func setRate_midwayThroughANote_losesAndRepeatsNothing() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        var state = makeState(Fixtures.twoNotes, output: output)
+
+        state.start(from: .zero, at: start)
+
+        _ = state.sendDueEvents(now: instant(0.5, after: start), scheduleAhead: .milliseconds(20))
+
+        state.setRate(2, at: instant(0.5, after: start))
+
+        #expect(state.position(at: instant(0.5, after: start)) == .milliseconds(500))
+        #expect(state.position(at: instant(1, after: start)) == .milliseconds(1_500))
+
+        let wake = state.sendDueEvents(now: instant(0.5, after: start), scheduleAhead: .milliseconds(20))
+
+        #expect(wake == instant(0.75, after: start) - .milliseconds(20))
+
+        _ = state.sendDueEvents(now: instant(10, after: start), scheduleAhead: .milliseconds(20))
+
+        #expect(output.sent.map(\.message) == Fixtures.twoNotes.events.map(\.message))
+        #expect(output.sent.map(\.time) == [0, 0, 0.75, 1.25, 1.75].map { instant($0, after: start) })
+    }
+
+    @Test
+    func setRate_muting_stillLetsGoOfSoundingNotes() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        var state = makeState(Fixtures.trackedNotes, output: output)
+
+        state.setRate(2, at: start)
+        state.start(from: .zero, at: start)
+
+        _ = state.sendDueEvents(now: instant(0.25, after: start), scheduleAhead: .zero)
+
+        state.setMutedTracks([1], at: instant(0.25, after: start))
+
+        #expect(output.sent.last?.message == .noteOff(1, 62, 0))
+
+        _ = state.sendDueEvents(now: instant(10, after: start), scheduleAhead: .zero)
+
+        #expect(output.sent.filter { $0.message == .noteOff(1, 62, 0) }.count == 1)
+        #expect(output.sent.last?.message == .noteOff(1, 60, 0))
+        #expect(output.sent.last?.time == instant(0.5, after: start))
+    }
+
+    @Test
+    func setRate_whileStopped_keepsThePosition() {
+        var state = makeState(output: RecordingOutput())
+        let start = ContinuousClock.now
+
+        state.start(from: .seconds(1), at: start)
+        state.stop(at: instant(1, after: start))
+        state.setRate(2, at: instant(2, after: start))
+
+        #expect(state.position(at: instant(3, after: start)) == .seconds(2))
+    }
+
+    @Test
+    func setRate_whileWaitingToStart_keepsTheStart() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        var state = makeState(Fixtures.twoNotes, output: output)
+
+        state.start(from: .seconds(1), at: start, musicTime: instant(2, after: start))
+        state.setRate(2, at: instant(1, after: start))
+
+        #expect(state.position(at: instant(1.5, after: start)) == .seconds(1))
+        #expect(state.position(at: instant(2.5, after: start)) == .seconds(2))
+    }
+
     @Test
     func setVolumes_sendsOnlyWhatChanges() {
         let output = RecordingOutput()
@@ -351,6 +509,53 @@ extension MIDISequencePlayerStateTests {
         #expect(output.sent.map(\.message) == [.controlChange(1, .channelVolumeMSB, 100),
                                                .controlChange(2, .channelVolumeMSB, 90),
                                                .controlChange(2, .channelVolumeMSB, 80)])
+    }
+
+    @Test
+    func start_atALaterTime_sendsSettingsFirst() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let output = RecordingOutput()
+        var state = makeState(Fixtures.twoNotes, output: output)
+
+        state.setVolumes([1: 64], at: start)
+
+        #expect(state.start(from: .milliseconds(1_500), at: start, musicTime: instant(2, after: start)) == instant(2, after: start))
+
+        let next = state.sendDueEvents(now: start, scheduleAhead: .milliseconds(20))
+
+        #expect(output.sent.map(\.message) == [.controlChange(1, .channelVolumeMSB, 64),
+                                               .programChange(1, 1),
+                                               .controlChange(1, .channelVolumeMSB, 64)])
+        #expect(output.sent.allSatisfy { $0.time == start })
+        #expect(next == instant(2.5, after: start) - .milliseconds(20))
+
+        _ = state.sendDueEvents(now: instant(2.5, after: start), scheduleAhead: .zero)
+
+        #expect(output.sent.last?.message == .noteOn(1, 62, 100))
+        #expect(output.sent.last?.time == instant(2.5, after: start))
+    }
+
+    @Test
+    func start_atALaterTime_staysAtThePositionUntilThen() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        var state = makeState(Fixtures.twoNotes, output: RecordingOutput())
+
+        state.start(from: .seconds(1), at: start, musicTime: instant(2, after: start))
+
+        #expect(state.position(at: start) == .seconds(1))
+        #expect(state.position(at: instant(2, after: start)) == .seconds(1))
+        #expect(state.position(at: instant(2.5, after: start)) == .milliseconds(1_500))
+    }
+
+    @Test
+    func start_atATimeTooSoonForTheDumps_waitsForThem() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        let systemEvents = [MIDISequence.SystemEvent(time: .zero, message: Dumps.first)]
+        var state = makeState(MIDISequence(events: [], systemEvents: systemEvents),
+                              output: RecordingOutput())
+        let soon = start.advanced(by: .microseconds(1))
+
+        #expect(state.start(from: .seconds(1), at: start, musicTime: soon) == start.advanced(by: Dumps.time))
     }
 
     @Test
@@ -453,8 +658,8 @@ extension MIDISequencePlayerStateTests {
         state.start(from: .zero, at: start)
 
         #expect(output.sentSystem.isEmpty)
-        #expect(state.origin == start)
-        #expect(state.pickupPosition == .zero)
+        #expect(state.anchorTime == start)
+        #expect(state.anchorPosition == .zero)
     }
 
     @Test
@@ -471,5 +676,16 @@ extension MIDISequencePlayerStateTests {
         }
 
         #expect(allNotesOff.count == 16)
+    }
+
+    @Test
+    func stop_whileWaitingToStart_keepsThePosition() {
+        let start = ContinuousClock.now.advanced(by: .seconds(60))
+        var state = makeState(Fixtures.twoNotes, output: RecordingOutput())
+
+        state.start(from: .seconds(1), at: start, musicTime: instant(2, after: start))
+        state.stop(at: instant(1, after: start))
+
+        #expect(state.position(at: instant(5, after: start)) == .seconds(1))
     }
 }

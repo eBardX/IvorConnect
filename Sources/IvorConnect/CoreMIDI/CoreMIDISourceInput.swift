@@ -22,8 +22,9 @@ internal import Synchronization
 /// ```
 ///
 /// Complete system exclusive messages, channel messages and real-time messages
-/// each have streams of their own. System common messages, such as Song
-/// Position Pointer, are dropped for now.
+/// each have streams of their own, and so do the messages that keep two devices
+/// in step (see ``syncMessages``). Other system common messages, such as Tune
+/// Request, are dropped for now.
 public final class CoreMIDISourceInput {
 
     // MARK: Public Initializers
@@ -111,6 +112,20 @@ extension CoreMIDISourceInput {
         receiver.makeRealTimeStream(retaining: self)
     }
 
+    /// A new stream of the messages that keep a sequencer in step with the
+    /// source, each with the moment it arrived: Timing Clock, Start, Continue,
+    /// Stop and Song Position Pointer.
+    ///
+    /// They share one stream so that they stay in order: a pointer says where
+    /// the Continue after it starts from.
+    ///
+    /// The stream behaves like ``channelMessages``: it starts listening at
+    /// once, keeps every message that hasn’t been read yet, and keeps this
+    /// input alive for as long as it exists.
+    public var syncMessages: AsyncStream<Event<MIDISystemMessage>> {
+        receiver.makeSyncStream(retaining: self)
+    }
+
     /// A new stream of the complete system exclusive messages from the source.
     ///
     /// Each read of this property returns a new stream that starts listening
@@ -122,7 +137,7 @@ extension CoreMIDISourceInput {
     /// recent 64 messages that haven’t been read yet, and it keeps this input
     /// alive for as long as it exists.
     public var sysExMessages: AsyncStream<MIDISystemMessage> {
-        receiver.makeStream(retaining: self)
+        receiver.makeSysExStream(retaining: self)
     }
 
     // MARK: Public Instance Methods

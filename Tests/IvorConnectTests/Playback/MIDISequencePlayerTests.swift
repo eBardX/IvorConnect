@@ -51,6 +51,42 @@ extension MIDISequencePlayerTests {
     }
 
     @Test
+    func setRate_mustBeFinite() async {
+        await #expect(processExitsWith: .failure) {
+            MIDISequencePlayer(sequence: Fixtures.twoNotes,
+                               channelOutputs: []).setRate(.infinity, at: .now)
+        }
+    }
+
+    @Test
+    func setRate_mustBeGreaterThanZero() async {
+        await #expect(processExitsWith: .failure) {
+            MIDISequencePlayer(sequence: Fixtures.twoNotes,
+                               channelOutputs: []).setRate(0, at: .now)
+        }
+    }
+
+    @Test
+    func setRate_playsFaster() async {
+        let output = RecordingOutput()
+        let player = MIDISequencePlayer(sequence: Fixtures.twoNotes,
+                                        channelOutputs: [output])
+
+        player.setRate(20,
+                       at: .now)
+        player.start(from: .zero)
+
+        #expect(await waitUntil { output.sent.map(\.message).contains(.noteOff(1, 62, 0)) })
+
+        let times = output.sent.map(\.time)
+
+        #expect(times.count == 5)
+        #expect((times.last ?? .now) - (times.first ?? .now) == .milliseconds(150))
+
+        player.stop()
+    }
+
+    @Test
     func setVolumes_sendsOnlyWhatChanges_whileStopped() {
         let output = RecordingOutput()
         let player = MIDISequencePlayer(sequence: Fixtures.twoNotes,
@@ -60,6 +96,34 @@ extension MIDISequencePlayerTests {
         player.setVolumes([1: 90])
 
         #expect(output.sent.map(\.message) == [.controlChange(1, .channelVolumeMSB, 90)])
+    }
+
+    @Test
+    func start_atATime_returnsWhenTheMusicStarts() async {
+        let output = RecordingOutput()
+        let player = MIDISequencePlayer(sequence: Fixtures.twoNotes,
+                                        channelOutputs: [output])
+        let time = ContinuousClock.now.advanced(by: .milliseconds(200))
+
+        #expect(player.start(from: .zero, at: time) == time)
+        #expect(player.start(from: .zero, at: time) == nil)
+        #expect(player.position(at: time) == .zero)
+        #expect(await waitUntil { !output.sent.isEmpty })
+        #expect(output.sent.first?.time == time)
+
+        player.stop()
+    }
+
+    @Test
+    func start_atATimeAlreadyPast_startsAsSoonAsItCan() {
+        let player = MIDISequencePlayer(sequence: Fixtures.twoNotes,
+                                        channelOutputs: [RecordingOutput()])
+        let now = ContinuousClock.now
+        let started = player.start(from: .zero, at: now.advanced(by: .seconds(-1)))
+
+        #expect((started ?? now) >= now + MIDISequencePlayer.scheduleAhead)
+
+        player.stop()
     }
 
     @Test

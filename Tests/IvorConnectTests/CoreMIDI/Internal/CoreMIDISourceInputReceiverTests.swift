@@ -21,9 +21,9 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func listenerCount_countsEveryKind() {
         let receiver = CoreMIDISourceInput.Receiver()
-        let streams = (receiver.makeStream(), receiver.makeChannelStream(), receiver.makeRealTimeStream())
+        let streams = (receiver.makeSysExStream(), receiver.makeChannelStream(), receiver.makeRealTimeStream(), receiver.makeSyncStream())
 
-        #expect(receiver.listenerCount == 3)
+        #expect(receiver.listenerCount == 4)
 
         withExtendedLifetime(streams) {
         }
@@ -32,7 +32,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func listenerCount_dropsWhenAStreamEnds() {
         let receiver = CoreMIDISourceInput.Receiver()
-        var stream: AsyncStream<MIDISystemMessage>? = receiver.makeStream()
+        var stream: AsyncStream<MIDISystemMessage>? = receiver.makeSysExStream()
 
         #expect(receiver.listenerCount == 1)
 
@@ -45,7 +45,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func listenerCount_dropsWhenTheReadingTaskIsCancelled() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
         let task = Task {
             for await _ in stream {
             }
@@ -73,9 +73,9 @@ extension CoreMIDISourceInputReceiverTests {
     }
 
     @Test
-    func makeStream_keepsTheNewest64() async {
+    func makeSysExStream_keepsTheNewest64() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
 
         for index in 0..<70 {
             receiver.receive(words: sysExWords(.systemExclusive([0x7d, UInt8(index), 0xf7])))
@@ -87,9 +87,9 @@ extension CoreMIDISourceInputReceiverTests {
     }
 
     @Test
-    func makeStream_listensAtOnce() async {
+    func makeSysExStream_listensAtOnce() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
 
         receiver.receive(words: sysExWords(dump))
 
@@ -99,11 +99,11 @@ extension CoreMIDISourceInputReceiverTests {
     }
 
     @Test
-    func makeStream_retainsItsOwner() {
+    func makeSysExStream_retainsItsOwner() {
         let receiver = CoreMIDISourceInput.Receiver()
         var owner: RecordingOutput? = RecordingOutput()
         weak let reference = owner
-        var stream: AsyncStream<MIDISystemMessage>? = receiver.makeStream(retaining: owner)
+        var stream: AsyncStream<MIDISystemMessage>? = receiver.makeSysExStream(retaining: owner)
 
         owner = nil
 
@@ -119,7 +119,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func receive_afterAnInterruptedMessage() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
         let words = sysExWords(dump)
 
         receiver.receive(words: words.prefix(4))
@@ -161,7 +161,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func receive_dropsEverythingButSystemExclusive() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
 
         receiver.receive(words: [noteOn, timingClock])
         receiver.receive(words: sysExWords(other))
@@ -190,8 +190,8 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func receive_everyListenerGetsEveryMessage() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let first = receiver.makeStream()
-        let second = receiver.makeStream()
+        let first = receiver.makeSysExStream()
+        let second = receiver.makeSysExStream()
 
         receiver.receive(words: sysExWords(dump))
 
@@ -205,7 +205,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test
     func receive_realTimeMayInterleave() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
         let words = sysExWords(dump)
 
         let realTime = receiver.makeRealTimeStream()
@@ -246,7 +246,7 @@ extension CoreMIDISourceInputReceiverTests {
     @Test(arguments: [1, 2, 3, 5, 7])
     func receive_splitAcrossCallbacks(wordsPerCallback: Int) async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
         let words = sysExWords(dump)
 
         for start in stride(from: 0, to: words.count, by: wordsPerCallback) {
@@ -259,9 +259,30 @@ extension CoreMIDISourceInputReceiverTests {
     }
 
     @Test
+    func receive_syncMessages_stayInOrder() async {
+        let receiver = CoreMIDISourceInput.Receiver()
+        let stream = receiver.makeSyncStream()
+        let tuneRequest: UInt32 = 0x10f60000
+        let activeSensing: UInt32 = 0x10fe0000
+
+        receiver.receive(words: [0x10fc0000, tuneRequest, 0x10f21000, activeSensing, 0x10fb0000, timingClock, noteOn, 0x10fa0000])
+
+        var iterator = stream.makeAsyncIterator()
+        var messages: [MIDISystemMessage] = []
+
+        for _ in 0..<5 {
+            if let event = await iterator.next() {
+                messages.append(event.message)
+            }
+        }
+
+        #expect(messages == [.stop, .songPosition(16), .continue, .timingClock, .start])
+    }
+
+    @Test
     func reset_dropsAnUnfinishedMessage() async {
         let receiver = CoreMIDISourceInput.Receiver()
-        let stream = receiver.makeStream()
+        let stream = receiver.makeSysExStream()
         let words = sysExWords(dump)
 
         receiver.receive(words: words.prefix(4))

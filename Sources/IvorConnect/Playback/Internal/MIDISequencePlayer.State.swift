@@ -6,10 +6,10 @@ extension MIDISequencePlayer {
 
     // MARK: Internal Nested Types
 
-    // Everything the player's scheduler protects. While playing, `origin` is the moment the sequence's start falls
-    // (in the past, when playing from partway through), so an event's due time is `origin` plus its time; `nextIndex`
-    // and `nextSystemIndex` are the first events of each kind not yet sent. `pickupPosition` is the position reported
-    // while dumps are resent ahead of the music. `soundingNotes` counts the notes each track has been sent and not yet
+    // Everything the player's scheduler protects. While playing, the music is at `anchorPosition` at the
+    // moment `anchorTime`, and moves on from there `rate` times as fast as written; until that moment, which may still
+    // be to come, it stays at `anchorPosition`. `nextIndex` and `nextSystemIndex` are the first events of each kind not
+    // yet sent. `soundingNotes` counts the notes each track has been sent and not yet
     // let go of, so a track's note-off is sent only for a note that was sent.
     internal struct State {
 
@@ -17,12 +17,13 @@ extension MIDISequencePlayer {
 
         internal init(sequence: MIDISequence,
                       router: MIDIRouter) {
+            self.anchorPosition = .zero
+            self.anchorTime = .now
             self.isPlaying = false
             self.mutedTracks = []
             self.nextIndex = 0
             self.nextSystemIndex = 0
-            self.origin = .now
-            self.pickupPosition = .zero
+            self.rate = 1
             self.router = router
             self.sequence = sequence
             self.soundingNotes = [:]
@@ -35,12 +36,13 @@ extension MIDISequencePlayer {
         internal let router: MIDIRouter
         internal let sequence: MIDISequence
 
+        internal var anchorPosition: Duration
+        internal var anchorTime: ContinuousClock.Instant
         internal var isPlaying: Bool
         internal var mutedTracks: Set<Int>
         internal var nextIndex: Int
         internal var nextSystemIndex: Int
-        internal var origin: ContinuousClock.Instant
-        internal var pickupPosition: Duration
+        internal var rate: Double
         internal var soundingNotes: [SoundingNote: Int]
         internal var stoppedPosition: Duration
         internal var volumes: [MIDIChannel: MIDIData1Value]
@@ -59,12 +61,10 @@ extension MIDISequencePlayer.State {
         guard isPlaying
         else { return stoppedPosition }
 
-        let elapsed = now - origin
+        guard now > anchorTime
+        else { return anchorPosition }
 
-        guard elapsed > pickupPosition
-        else { return pickupPosition }
-
-        let (seconds, attoseconds) = elapsed.components
+        let (seconds, attoseconds) = _exactPosition(at: now).components
 
         return .seconds(seconds) + .microseconds(attoseconds / 1_000_000_000_000)
     }
@@ -97,7 +97,7 @@ extension MIDISequencePlayer.State {
             let systemEvent = sequence.systemEvents.indices.contains(nextSystemIndex) ? sequence.systemEvents[nextSystemIndex] : nil
 
             if let systemEvent, event.map({ systemEvent.time <= $0.time }) ?? true {
-                let dueTime = origin + systemEvent.time
+                let dueTime = _dueTime(of: systemEvent.time)
 
                 guard dueTime - scheduleAhead <= now
                 else { return dueTime - scheduleAhead }
@@ -107,7 +107,7 @@ extension MIDISequencePlayer.State {
 
                 nextSystemIndex += 1
             } else if let event {
-                let dueTime = origin + event.time
+                let dueTime = _dueTime(of: event.time)
 
                 guard dueTime - scheduleAhead <= now
                 else { return dueTime - scheduleAhead }
@@ -143,6 +143,19 @@ extension MIDISequencePlayer.State {
         }
     }
 
+    // Carries on from the position reached at `now`, so that the music never jumps. If it hasn't started yet, it still
+    // starts when it was going to.
+    internal mutating func setRate(_ newRate: Double,
+                                   at now: ContinuousClock.Instant) {
+        if isPlaying,
+           now > anchorTime {
+            anchorPosition = _exactPosition(at: now)
+            anchorTime = now
+        }
+
+        rate = newRate
+    }
+
     internal mutating func setVolumes(_ newVolumes: [MIDIChannel: MIDIData1Value],
                                       at now: ContinuousClock.Instant) {
         for (channel, volume) in newVolumes.sorted(by: { $0.key < $1.key }) where volumes[channel] != volume {
@@ -155,26 +168,31 @@ extension MIDISequencePlayer.State {
 
     // Picking up partway through, each device first gets the dumps it would have had, then each channel gets the
     // bank, program, pan, expression and pedal levels it would have reached, and its volume. The music waits for the dumps, or a note could overtake
-    // them, so the reported position stays put until it starts.
+    // them, and until `musicTime`, if that's later. Everything ahead of the music is sent as early as it can be, to
+    // leave the devices time to act on it. Returns when the music starts.
+    @discardableResult
     internal mutating func start(from position: Duration,
-                                 at startTime: ContinuousClock.Instant) {
+                                 at startTime: ContinuousClock.Instant,
+                                 musicTime: ContinuousClock.Instant? = nil) -> ContinuousClock.Instant {
         let settings = sequence.systemSettings(before: position)
-        let musicTime = _send(settings,
-                              startingAt: startTime)
+        let settingsTime = _send(settings,
+                                 startingAt: startTime)
 
+        anchorPosition = position
+        anchorTime = max(settingsTime, musicTime ?? settingsTime)
         isPlaying = true
         nextIndex = sequence.firstIndex(at: position)
         nextSystemIndex = sequence.firstSystemIndex(at: position)
-        origin = musicTime - position
-        pickupPosition = settings.isEmpty ? .zero : position
 
         for message in sequence.channelSettings(before: position) {
             router.send(message: message,
-                        at: musicTime)
+                        at: settingsTime)
         }
 
         _sendVolumes(on: nil,
-                     at: musicTime)
+                     at: settingsTime)
+
+        return anchorTime
     }
 
     internal mutating func stop(at now: ContinuousClock.Instant) {
@@ -186,6 +204,20 @@ extension MIDISequencePlayer.State {
     }
 
     // MARK: Private Instance Methods
+
+    // At the written speed, this and `_exactPosition(at:)` do without floating point, which could move an event by a
+    // hair.
+    private func _dueTime(of position: Duration) -> ContinuousClock.Instant {
+        let distance = position - anchorPosition
+
+        return anchorTime + (rate == 1 ? distance : distance / rate)
+    }
+
+    private func _exactPosition(at now: ContinuousClock.Instant) -> Duration {
+        let elapsed = now - anchorTime
+
+        return anchorPosition + (rate == 1 ? elapsed : elapsed * rate)
+    }
 
     private func _send(_ event: MIDISequence.SystemEvent,
                        at time: ContinuousClock.Instant) {
